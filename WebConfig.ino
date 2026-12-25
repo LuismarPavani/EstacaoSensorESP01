@@ -310,12 +310,24 @@ void cfgWiFi(const String& r) {
   h += linha(F("Rede"), ok ? htmlEsc(WiFi.SSID()) : String(F("⚠️ desconectado")));
   if (ok) {
     h += linha(F("Sinal"), String(qualidadeSinal(WiFi.RSSI())) + F("% · ") + String(WiFi.RSSI()) + F(" dBm"));
-    h += linha(F("IP"), WiFi.localIP().toString());
     h += linha(F("Canal"), String(WiFi.channel()));
   }
   h += linha(F("Nome na rede"), htmlEsc(WiFi.hostname()));
   h += linha(F("MAC"), WiFi.macAddress());
-  h += F("</div><form method=\"POST\" action=\"/portal\" onsubmit=\"return confirm('Abrir o portal do WiFi? O sensor sai da rede até você configurar (ou por 5 min).')\">"
+  h += F("</div>");
+  if (ok) {                             // endereços de acesso, com botão de copiar (http não tem navigator.clipboard)
+    h += F("<div class=\"cap\">Endereço de acesso</div><div class=\"grp\">");
+    String end = String(F("http://")) + WiFi.localIP().toString();
+    h += F("<div class=\"it\"><a class=\"tx\" style=\"word-break:break-all\" href=\"");
+    h += end;
+    h += F("\">");
+    h += end;
+    h += F("</a><button type=\"button\" class=\"mini\" onclick=\"copia(this)\">Copiar</button></div>");
+    h += F("</div><div class=\"note\" style=\"margin-top:-8px\">O IP pode mudar quando o roteador reinicia. Para fixar, reserve-o no roteador.</div>"
+           "<script>const copia=b=>{const t=document.createElement('textarea');t.value=b.previousElementSibling.textContent;"
+           "document.body.appendChild(t);t.select();const ok=document.execCommand('copy');t.remove();b.textContent=ok?'Copiado':'Falhou'}</script>");
+  }
+  h += F("<form method=\"POST\" action=\"/portal\" onsubmit=\"return confirm('Abrir o portal do WiFi? O sensor sai da rede até você configurar (ou por 5 min).')\">"
          "<button class=\"btn sec\" type=\"submit\">Abrir o portal do WiFi</button></form>"
          "<form method=\"POST\" action=\"/reset-wifi\" onsubmit=\"return confirm('Apagar o WiFi salvo e reiniciar no portal?')\">"
          "<button class=\"btn red\" type=\"submit\">Apagar o WiFi e reiniciar</button></form>"

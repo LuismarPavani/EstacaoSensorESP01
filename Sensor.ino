@@ -45,7 +45,7 @@ void zeraMedia() {
   nMedia = 0;
 }
 
-/** A cada 15 min: guarda a leitura atual no histórico de 12 h (ou um ponto vazio, sem sensor). */
+/** A cada 5 min: guarda a leitura atual no histórico de 12 h (ou um ponto vazio, sem sensor). */
 void guardaHistorico(unsigned long ms) {
   if ((long)(ms - proxHist) < 0) return;
   proxHist = ms + HIST_MS;

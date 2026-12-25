@@ -93,7 +93,8 @@ void handleAtualizarEnvio() {
     Serial.println(F("Atualização: recebendo ") + up.filename);
   } else if (up.status == UPLOAD_FILE_WRITE) {
     if (fw.estado != FW_RECEBENDO) return;
-    fwProcuraMarca(up.buf, up.currentSize);
+    if (fw.recebido == 0) fw.gz = up.currentSize > 1 && up.buf[0] == 0x1F && up.buf[1] == 0x8B;
+    if (!fw.gz) fwProcuraMarca(up.buf, up.currentSize);
     if (Update.write(up.buf, up.currentSize) != up.currentSize) {
       fw.estado = FW_ERRO;
       fw.updErro = Update.getError();
@@ -110,17 +111,26 @@ void handleAtualizarEnvio() {
     }
   } else if (up.status == UPLOAD_FILE_END) {
     if (fw.estado != FW_RECEBENDO) return;
-    if (!fw.marcaFim) {
-      fw.estado = FW_RECUSADO;
-      fw.erro = F("o arquivo não tem a marca da Estação (outro programa)");
-      Update.end(false);
-      return;
-    }
-    if (strncmp_P(fw.marca, PSTR(FW_MARCA_DADOS), sizeof(FW_MARCA_DADOS) - 1) != 0) {
-      fw.estado = FW_RECUSADO;
-      fw.erro = fwCampo(fw.marca, PSTR("chip")).equals(F("esp8266")) ? F("o arquivo é de outra placa") : F("o arquivo é de outro chip");
-      Update.end(false);
-      return;
+    if (fw.gz) {                          // .gz: exige o arquivo inteiro (a marca foi conferida no navegador)
+      if (fw.recebido != fw.total) {
+        fw.estado = FW_ERRO;
+        fw.erro = F("o arquivo chegou incompleto");
+        Update.end(false);
+        return;
+      }
+    } else {
+      if (!fw.marcaFim) {
+        fw.estado = FW_RECUSADO;
+        fw.erro = F("o arquivo não tem a marca da Estação (outro programa)");
+        Update.end(false);
+        return;
+      }
+      if (strncmp_P(fw.marca, PSTR(FW_MARCA_DADOS), sizeof(FW_MARCA_DADOS) - 1) != 0) {
+        fw.estado = FW_RECUSADO;
+        fw.erro = fwCampo(fw.marca, PSTR("chip")).equals(F("esp8266")) ? F("o arquivo é de outra placa") : F("o arquivo é de outro chip");
+        Update.end(false);
+        return;
+      }
     }
     if (!Update.end(true)) {
       fw.estado = FW_ERRO;
@@ -139,7 +149,7 @@ void handleAtualizarEnvio() {
 void handleAtualizarFim() {
   server.sendHeader(F("Cache-Control"), F("no-store"));
   if (fw.estado == FW_OK) {
-    String v = fwCampo(fw.marca, PSTR("versao"));
+    String v = fw.gz ? server.arg(F("v")) : fwCampo(fw.marca, PSTR("versao"));
     Serial.println(F("Atualização: ok, versão ") + v + F(". Reiniciando..."));
     server.send(200, "application/json", String(F("{\"ok\":true,\"v\":\"")) + jsonEscape(v) + F("\"}"));
     delay(1000);

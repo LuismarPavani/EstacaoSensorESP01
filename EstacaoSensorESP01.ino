@@ -28,8 +28,7 @@
 #include <EEPROM.h>
 #include <Updater.h>                    // atualização pelo navegador (/config → Sistema → Manutenção)
 #include <Ticker.h>                     // fim da janela do RST seguido
-#include <DNSServer.h>                  // usado pelo portal do WiFiManager
-#include <WiFiManager.h>                // portal de configuração do WiFi (tzapu)
+#include <DNSServer.h>                  // portal do WiFi (Portal.ino)
 #include <DHT.h>                        // DHT sensor library (Adafruit)
 #include <bearssl/bearssl.h>            // SHA-256 do login
 #include <time.h>
@@ -46,8 +45,8 @@
 #define CFG_MAGIC        0x45533031UL   // "ES01": marca da área de ajustes na EEPROM
 #define RTC_MAGIC        0x52535431UL   // marca da contagem de RST na memória RTC
 #define RTC_BLOCO        32             // a memória RTC até o bloco 31 (128 bytes) é do OTA (eboot)
-#define HIST_N           48             // histórico: 48 pontos de 15 min = 12 h
-#define HIST_MS          900000UL
+#define HIST_N           144            // histórico: 144 pontos de 5 min = 12 h
+#define HIST_MS          300000UL
 #define HIST_VAZIO       INT16_MIN
 #define RETRY_MS         120000UL       // envio que falhou: tenta de novo em 2 min
 
@@ -106,6 +105,7 @@ struct FwEnvio {
   uint8_t pctSerial;
   bool capturando;
   bool marcaFim;
+  bool gz;                              // arquivo .gz (marca conferida no navegador)
   uint8_t marcaLen;
   uint8_t anelPos;
   uint8_t anel[FW_MARCA_PREFIXO];
@@ -119,7 +119,6 @@ struct FwEnvio {
 //  4. OBJETOS E VARIÁVEIS DE ESTADO
 // ==========================================================================================
 ESP8266WebServer server(80);
-WiFiManager wifiManager;
 DHT dht(PIN_DHT, DHT_MODELO);
 Ticker tickerResets;
 
@@ -212,6 +211,9 @@ bool enviaPainel();
 uint8_t contaResets();
 void zeraResets();
 void abrePortal();
+void paginaPortal(ESP8266WebServer& web);
+int canalDoRoteador(const String& salva);
+void apagaWiFi();
 void conectaWiFiBoot();
 void verificaRede(unsigned long ms);
 void iniciaOta();
@@ -383,7 +385,7 @@ static const char PAGE_HOME[] PROGMEM = R"rawliteral(<style>
 <div class="card"><div class="lbl">Temperatura</div><div class="mt" id="mtT"><svg viewBox="0 0 50 120" width="39" height="94" aria-hidden="true"><path d="M12 11a7 7 0 0 1 14 0V93.05a13 13 0 1 1-14 0Z" fill="currentColor" fill-opacity=".1" stroke="currentColor" stroke-opacity=".3" stroke-width="1.5"/><rect class="tniv" x="15.5" y="8" width="7" height="94"/><circle class="tbul" cx="19" cy="104" r="9.5"/><circle cx="15.6" cy="100.5" r="2.6" fill="#fff" fill-opacity=".45"/><path d="M29 88h5M29 72h3M29 56h5M29 40h3M29 24h5M29 8h3" stroke="currentColor" stroke-opacity=".45"/><g font-size="9" fill="currentColor" fill-opacity=".75"><text x="37" y="91">0</text><text x="37" y="59">20</text><text x="37" y="27">40</text></g></svg><div><div class="mtn">--</div><div class="mts">--</div></div></div></div>
 <div class="card"><div class="lbl">Umidade</div><div class="mm" id="mtH"><svg viewBox="-6 -16 212 146" width="100%" style="max-width:156px" aria-hidden="true"><path d="M20 100A80 80 0 0 1 180 100" fill="none" stroke="currentColor" stroke-opacity=".12" stroke-width="18" stroke-linecap="round"/><path class="mval" d="M20 100A80 80 0 0 1 180 100" pathLength="100" fill="none" stroke-width="18" stroke-linecap="round" stroke-dasharray="100" stroke-dashoffset="100"/><g fill="none" stroke-width="4" stroke-linecap="round" stroke-opacity=".6"><path d="M40.1 96.2A60 60 0 0 1 64.7 51.5" stroke="#ffb74d"/><path d="M81.5 42.9A60 60 0 0 1 118.5 42.9" stroke="#66bb6a"/><path d="M135.3 51.5A60 60 0 0 1 159.9 96.2" stroke="#5c6bc0"/></g><g class="mpon"><path d="M97.4 98L100 50L102.6 98Z" fill="currentColor" fill-opacity=".85"/></g><circle cx="100" cy="100" r="6" fill="currentColor" fill-opacity=".85"/><g font-size="11" text-anchor="middle" fill="currentColor" fill-opacity=".75"><text x="20" y="125">0</text><text x="180" y="125">100</text><text x="100" y="-4">50</text></g></svg><div class="mtn">--</div><div class="mts">--</div></div></div>
 </div>
-<div class="card"><div class="lbl">Últimas 12 h</div><svg id="gr" viewBox="0 0 340 90" width="100%" height="90"></svg><div class="mut" id="gl">Juntando leituras...</div></div>
+<div class="card"><div class="lbl">Histórico interno</div><div id="gs"></div><svg id="gr" viewBox="0 0 340 170" width="100%" style="touch-action:pan-y"></svg><div class="mut" id="gl">Juntando leituras...</div></div>
 <div class="card"><div class="lbl">Estado</div>
 <div class="ln"><span>Sensação térmica</span><b id="s">--</b></div>
 <div class="ln"><span>Ponto de orvalho</span><b id="o">--</b></div>
@@ -424,16 +426,30 @@ $('avp').style.display=d.pa==2?'block':'none';$('avp').textContent='⚠️ O úl
 $('px').textContent=d.pa==0?'--':(d.px>0?'em '+tempo(d.px):'agora');$('u').textContent=tempo(d.u);
 $('pe').textContent='Atualizado às '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})+' · v'+d.v}
 catch(e){$('pe').textContent='Sem resposta do sensor...'}};
+let G=null,SEL=null;
+const hm=x=>new Date(x).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});
+const desenha=()=>{if(!G)return;const{T,H,iv,fim,a,b,c,e}=G,n=T.length,X=i=>36+i*268/(n-1),Y=(v,lo,hi)=>140-(v-lo)/((hi-lo)||1)*128,quando=i=>fim-(n-1-i)*iv;
+const txt=(x,y,s,f,m)=>'<text x="'+x+'" y="'+y+'" font-size="10" fill="'+f+'" text-anchor="'+m+'">'+s+'</text>';let s='';
+[0,.5,1].forEach(k=>{const y=140-k*128;s+='<path d="M36 '+y+'H304" stroke="currentColor" stroke-opacity=".15"/>'+txt(31,y+3,(a+(b-a)*k).toFixed(1),'#ffb74d','end')+txt(309,y+3,Math.round(c+(e-c)*k),'#4fc3f7','start')});
+[0,.5,1].forEach(k=>{const i=Math.round(k*(n-1));s+=txt(X(i),158,hm(quando(i)),'#a9c1cf','middle')});
+const linha=(V,lo,hi,cr)=>{let d='',p='M';V.forEach((v,i)=>{if(v==null){p='M';return}d+=p+X(i).toFixed(1)+' '+Y(v,lo,hi).toFixed(1);p='L'});return '<path d="'+d+'" fill="none" stroke="'+cr+'" stroke-width="2" stroke-linejoin="round"/>'};
+s+=linha(H,c,e,'#4fc3f7')+linha(T,a,b,'#ffb74d');
+let i=SEL==null?n-1:Math.min(SEL,n-1);while(i>0&&T[i]==null)i--;
+s+='<path d="M'+X(i)+' 12V140" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="4 3"/>';
+if(T[i]!=null)s+='<circle cx="'+X(i)+'" cy="'+Y(T[i],a,b)+'" r="4" fill="#ffb74d"/>';
+if(H[i]!=null)s+='<circle cx="'+X(i)+'" cy="'+Y(H[i],c,e)+'" r="4" fill="#4fc3f7"/>';
+$('gr').innerHTML=s;
+$('gs').innerHTML=(SEL==null?'Última leitura ('+hm(quando(i))+')':hm(quando(i)))+' · <b style="color:#ffb74d">'+(T[i]==null?'--':T[i].toFixed(1)+'°C')+'</b> · <b style="color:#4fc3f7">'+(H[i]==null?'--':H[i]+'%')+'</b>'};
+const toca=ev=>{if(!G)return;const r=$('gr').getBoundingClientRect(),x=(ev.clientX-r.left)*340/r.width;SEL=Math.max(0,Math.min(G.T.length-1,Math.round((x-36)/268*(G.T.length-1))));desenha()};
+$('gr').onpointerdown=$('gr').onpointermove=toca;$('gr').onpointerleave=ev=>{if(ev.pointerType=='mouse'){SEL=null;desenha()}};
 const grafico=async()=>{try{const d=await (await fetch('/historico',{cache:'no-store'})).json();
-const T=d.t.map(v=>v==null?null:v/10),H=d.h,G=$('gr');const bons=T.filter(v=>v!=null);
-MM=bons.length?[Math.min(...bons),Math.max(...bons)]:null;
-if(bons.length<2){G.innerHTML='';$('gl').textContent='Juntando leituras (1 ponto a cada 15 min)...';return}
-const linha=(V,c)=>{const b=V.filter(v=>v!=null),mi=Math.min(...b),ma=Math.max(...b);let s='',p='';
-V.forEach((v,i)=>{if(v==null){if(p.split(' ').length>2)s+='<polyline points="'+p+'" fill="none" stroke="'+c+'" stroke-width="2"/>';p='';return}
-p+=(i*340/Math.max(1,V.length-1)).toFixed(1)+','+(84-(v-mi)/((ma-mi)||1)*78).toFixed(1)+' '});
-if(p.split(' ').length>2)s+='<polyline points="'+p+'" fill="none" stroke="'+c+'" stroke-width="2"/>';return s};
-G.innerHTML=linha(H,'#4fc3f7')+linha(T,'#ffb74d');const hb=H.filter(v=>v!=null);
-$('gl').innerHTML='<span style="color:#ffb74d">●</span> temperatura '+f1(Math.min(...bons))+' a '+f1(Math.max(...bons))+'°C &nbsp; <span style="color:#4fc3f7">●</span> umidade '+Math.min(...hb)+' a '+Math.max(...hb)+'%'}catch(e){}};
+const T=d.t.map(v=>v==null?null:v/10),H=d.h,bt=T.filter(v=>v!=null),bh=H.filter(v=>v!=null);
+MM=bt.length?[Math.min(...bt),Math.max(...bt)]:null;
+if(bt.length<2){G=null;$('gr').innerHTML='';$('gs').textContent='';$('gl').textContent='Juntando leituras (1 ponto a cada 5 min)...';return}
+const mt=Math.min(...bt),xt=Math.max(...bt),mh=Math.min(...bh),xh=Math.max(...bh);
+G={T,H,iv:d.iv*1000,fim:Date.now()-d.ha*1000,a:mt-.3,b:xt+.3,c:Math.max(0,mh-1),e:Math.min(100,xh+1)};desenha();
+const min=(T.length-1)*d.iv/60;
+$('gl').innerHTML='<span style="color:#ffb74d">●</span> Temperatura (°C, eixo esquerdo) &nbsp; <span style="color:#4fc3f7">●</span> Umidade (%, eixo direito)<br>Últimas '+Math.floor(min/60)+' h '+Math.round(min%60)+' min · Temp '+mt.toFixed(1)+' a '+xt.toFixed(1)+'°C · Umid '+mh+' a '+xh+'%'}catch(e){}};
 grafico().then(carrega);setInterval(carrega,10000);setInterval(grafico,300000);
 </script>
 )rawliteral";
@@ -480,10 +496,11 @@ static const char FW_HTML[] PROGMEM = R"rawliteral(<style>
 .barra i{display:block;height:100%;width:0;background:#81d4fa;border-radius:5px;transition:width .3s}
 .gira{display:inline-block;width:14px;height:14px;border:2px solid #81d4fa;border-top-color:transparent;border-radius:50%;animation:gira 1s linear infinite;vertical-align:-2px;margin-right:6px}
 @keyframes gira{to{transform:rotate(360deg)}}.dica{font-size:.76rem;color:#a9c1cf;margin-top:5px}</style>
-<div id="fwi"><div class="arq" id="fwa"><b>⬆️ Escolher o arquivo .bin</b>ou arraste o arquivo para cá</div></div>
-<input type="file" id="fwf" accept=".bin,application/octet-stream" style="display:none">
-<div class="note" id="fwn" style="margin-top:-8px">Na Arduino IDE: <b>Sketch → Exportar binário compilado</b> e use o arquivo
-<b>EstacaoSensorESP01.ino.bin</b>. Os ajustes, a senha, o WiFi e o ID do dispositivo continuam.</div>
+<div id="fwi"><div class="arq" id="fwa"><b>⬆️ Escolher o arquivo .bin ou .gz</b>ou arraste o arquivo para cá</div></div>
+<input type="file" id="fwf" accept=".bin,.gz" style="display:none">
+<div class="note" id="fwn" style="margin-top:-8px">Na Arduino IDE: <b>Sketch → Exportar binário compilado</b> e escolha o
+<b>EstacaoSensorESP01.ino.bin</b>: a página compacta em .gz, confere e envia (um .gz pronto também serve).
+Os ajustes, a senha, o WiFi e o ID do dispositivo continuam.</div>
 <script>
 const fg=id=>document.getElementById(id);
 const PFX=[64,64,69,83,84,65,67,65,79,45,70,87,124];
@@ -501,24 +518,32 @@ const arqLin=f=>'<div class="it"><span class="ic" style="background:#ffffff1f">�
 const zona=()=>{const a=fg('fwa');if(!a)return;a.onclick=()=>fg('fwf').click();
 a.ondragover=e=>{e.preventDefault();a.classList.add('sob')};a.ondragleave=()=>a.classList.remove('sob');
 a.ondrop=e=>{e.preventDefault();a.classList.remove('sob');if(e.dataTransfer.files[0])escolhe(e.dataTransfer.files[0])}};
-const inicio=()=>{arq=null;fg('fwi').innerHTML='<div class="arq" id="fwa"><b>⬆️ Escolher o arquivo .bin</b>ou arraste o arquivo para cá</div>';fg('fwn').style.display='';zona()};
+const inicio=()=>{arq=null;fg('fwi').innerHTML='<div class="arq" id="fwa"><b>⬆️ Escolher o arquivo .bin ou .gz</b>ou arraste o arquivo para cá</div>';fg('fwn').style.display='';zona()};
 const recusa=(f,t)=>{fg('fwi').innerHTML='<div class="msg err">⛔ '+t+'</div><div class="grp">'+arqLin(f)+'</div>'+outro};
+const passa=async(dado,T)=>new Uint8Array(await new Response(new Blob([dado]).stream().pipeThrough(new T('gzip'))).arrayBuffer());
+// lê o arquivo e devolve o firmware aberto (para conferir) e o que será enviado (sempre .gz, se der)
+const prepara=async f=>{let b=new Uint8Array(await f.arrayBuffer());
+if(b[0]===31&&b[1]===139)return{b:await passa(b,DecompressionStream),envio:f};
+if(b[0]!==0xE9||!window.CompressionStream)return{b,envio:f};
+const z=await passa(b,CompressionStream),v=await passa(z,DecompressionStream);
+if(v.length!==b.length||v.some((x,i)=>x!==b[i]))throw 0;
+return{b,envio:new File([z],f.name+'.gz')}};
 const escolhe=f=>{fg('fwf').value='';
-if(f.size>FW.max){recusa(f,'<b>O arquivo é maior que o espaço livre</b> ('+kb(f.size)+'; cabe até '+kb(FW.max)+').');return}
-const r=new FileReader();r.onload=()=>{const b=new Uint8Array(r.result);
-if(b[0]!==0xE9){recusa(f,'<b>Não é um firmware do ESP8266.</b> Confira se escolheu o arquivo .bin exportado pela IDE.');return}
+if(f.size>2e6){recusa(f,'<b>Arquivo grande demais para um firmware.</b>');return}
+prepara(f).then(({b,envio})=>{
+if(b[0]!==0xE9){recusa(f,'<b>Não é um firmware do ESP8266.</b> Confira se escolheu o .bin exportado pela IDE (ou o .gz dele).');return}
 const m=acha(b);
 if(!m){recusa(f,'<b>Não é um firmware da Estação que aceite esta atualização.</b> Pode ser outro programa, sem a marca da placa.');return}
 const c=campo(m,'chip'),p=campo(m,'placa'),v=campo(m,'versao');
 if(c!==FW.c){recusa(f,'<b>Este arquivo é de outro chip</b> ('+esc(c)+').');return}
 if(p!==FW.p){recusa(f,'<b>Este arquivo é de outra placa.</b><br>Arquivo: '+esc(NOMES[p]||p)+' · '+esc(v)+'<br>Este ESP: '+FW.n+'.');return}
-arq=f;const d=cmpV(v,FW.v);fg('fwn').style.display='none';
-let h='<div class="grp">'+arqLin(f)+lin('Placa','<span class="est c">✓ '+FW.n+'</span>')+
+if(envio.size>FW.max){recusa(f,'<b>O arquivo é maior que o espaço livre</b> ('+kb(envio.size)+'; cabe até '+kb(FW.max)+').'+(envio.name.endsWith('.gz')?'':' Seu navegador não compacta: envie o .gz.'));return}
+arq=envio;const d=cmpV(v,FW.v);fg('fwn').style.display='none';
+let h='<div class="grp">'+arqLin(f)+(envio!==f?lin('Compactado para envio',kb(envio.size)+' ✓ conferido'):'')+lin('Placa','<span class="est c">✓ '+FW.n+'</span>')+
 lin('Versão',FW.v+' → <b>'+esc(v)+'</b>'+(d<0?' <span class="est b">mais antiga</span>':(d===0?' <span class="est t">a mesma</span>':'')))+'</div>';
 if(d<0)h+='<div class="grp"><label class="it"><span class="tx">Voltar para a versão '+esc(v)+'<small>Recursos novos deixam de existir; os ajustes continuam.</small></span><input type="checkbox" class="sw" onchange="fg(\'fwb\').disabled=!this.checked"></label></div>';
 h+='<button class="btn" type="button" id="fwb" onclick="envia()"'+(d<0?' disabled':'')+'>'+(d<0?'Voltar para ':(d===0?'Gravar de novo a ':'Atualizar para '))+esc(v)+'</button>'+outro;
-fg('fwi').innerHTML=h;fg('fwi').dataset.v=v};
-r.onerror=()=>recusa(f,'Não foi possível ler o arquivo.');r.readAsArrayBuffer(f)};
+fg('fwi').innerHTML=h;fg('fwi').dataset.v=v}).catch(()=>recusa(f,'Não foi possível ler ou compactar o arquivo (.gz corrompido ou navegador antigo).'))};
 const falha=t=>{fg('fwi').innerHTML='<div class="msg err">⚠️ <b>A atualização não terminou</b> ('+esc(t)+'). Nada foi trocado: a versão '+FW.v+' continua instalada.</div>'+
 '<button class="btn" type="button" onclick="envia()">Tentar de novo</button>'+outro};
 const espera=v=>{fg('fwi').innerHTML='<div class="grp"><div class="fld"><span class="gira"></span><b>Arquivo conferido. Reiniciando...</b>'+
@@ -580,9 +605,11 @@ static const char SOBRE_HTML[] PROGMEM = R"rawliteral(<div class="grp"><div clas
 Leitura extra de temperatura e umidade para o painel da <b>Estação Meteorológica</b>, num módulo ESP-01S com DHT11.
 Lê o sensor a cada 10 s, envia a média ao painel e mostra os dados nesta página.</div></div>
 <div class="cap">Links</div><div class="grp">
+<a class="it" href="https://github.com/LuismarPavani/EstacaoSensorESP01" target="_blank" rel="noopener"><span class="tx">Código deste sensor<small>LuismarPavani/EstacaoSensorESP01</small></span><span class="chev">›</span></a>
+<a class="it" href="https://github.com/LuismarPavani/Estacao-Meteorologica" target="_blank" rel="noopener"><span class="tx">Estação Meteorológica ESP8266<small>LuismarPavani/Estacao-Meteorologica</small></span><span class="chev">›</span></a>
 <a class="it" href="https://github.com/LuismarPavani" target="_blank" rel="noopener"><span class="tx">GitHub do autor<small>github.com/LuismarPavani</small></span><span class="chev">›</span></a>
 <a class="it" href="https://weatherstation-web.vercel.app/" target="_blank" rel="noopener"><span class="tx">Painel web<small>weatherstation-web.vercel.app</small></span><span class="chev">›</span></a></div>
-<div class="note" style="margin-top:-8px">Bibliotecas: ESP8266 core, WiFiManager (tzapu), DHT sensor library (Adafruit). Busca de cidade:
+<div class="note" style="margin-top:-8px">Bibliotecas: ESP8266 core, DHT sensor library (Adafruit). Busca de cidade:
 OpenStreetMap (Nominatim). Licença MIT.</div>
 )rawliteral";
 
@@ -617,15 +644,6 @@ void zeraResets() {
   ESP.rtcUserMemoryWrite(RTC_BLOCO, (uint32_t*)&r, sizeof(r));
 }
 
-/** Abre o portal do WiFi (rede PORTAL_SSID) por até PORTAL_TEMPO_S e reinicia ao terminar. */
-void abrePortal() {
-  zeraResets();
-  Serial.println(F("Portal do WiFi aberto: rede " PORTAL_SSID));
-  wifiManager.setConfigPortalTimeout(PORTAL_TEMPO_S);
-  wifiManager.startConfigPortal(PORTAL_SSID, PORTAL_SENHA);
-  ESP.restart();
-}
-
 /**
  * Boot: sem WiFi salvo, abre o portal. Com WiFi salvo, tenta conectar por até 15 s; se não der,
  * segue sem rede e reconecta sozinho quando o roteador voltar.
@@ -633,8 +651,7 @@ void abrePortal() {
 void conectaWiFiBoot() {
   if (WiFi.SSID().length() == 0) {
     Serial.println(F("Sem WiFi salvo: abrindo o portal"));
-    wifiManager.setConfigPortalTimeout(PORTAL_TEMPO_S);
-    if (!wifiManager.startConfigPortal(PORTAL_SSID, PORTAL_SENHA)) ESP.restart();
+    abrePortal();                       // sempre reinicia ao terminar
   } else {
     WiFi.begin();
     unsigned long t0 = millis();
@@ -727,7 +744,7 @@ void setup() {
     Serial.println(F("RST 3 vezes: reset geral"));
     zeraResets();
     limpaConfig();
-    wifiManager.resetSettings();
+    apagaWiFi();
     delay(300);
     ESP.restart();
   }
@@ -738,7 +755,6 @@ void setup() {
   String host = String(F(HOSTNAME)) + chipHex();
   WiFi.mode(WIFI_STA);
   WiFi.hostname(host);
-  wifiManager.setDebugOutput(false);
   if (resets == 2) abrePortal();        // RST 2 vezes seguidas: portal do WiFi (reinicia ao terminar)
   conectaWiFiBoot();
   aplicaFuso();

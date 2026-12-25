@@ -152,7 +152,7 @@ void handlePortal() {
 void handleResetWiFi() {
   if (!requisicaoSegura() || !exigeLogin()) return;
   respostaReinicio(PSTR("WiFi apagado. Reiniciando... Conecte-se à rede <b>" PORTAL_SSID "</b> para configurar de novo."));
-  wifiManager.resetSettings();
+  apagaWiFi();
   ESP.restart();
 }
 
@@ -172,7 +172,7 @@ void handleResetGeral() {
   if (!requisicaoSegura() || !exigeLogin()) return;
   respostaReinicio(PSTR("Reset geral feito. Reiniciando... Conecte-se à rede <b>" PORTAL_SSID "</b> para configurar de novo."));
   limpaConfig();
-  wifiManager.resetSettings();
+  apagaWiFi();
   ESP.restart();
 }
 

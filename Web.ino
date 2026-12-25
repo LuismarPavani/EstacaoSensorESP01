@@ -375,9 +375,14 @@ void paginaJson() {
   server.send(200, "application/json", j);
 }
 
-/** GET /historico: 12 h de 15 em 15 min, do mais antigo ao mais novo ({"t":[245,null,...],"h":[...]}). */
+/** GET /historico: 12 h de 5 em 5 min, do mais antigo ao mais novo ({"t":[245,null,...],"h":[...]}). */
 void paginaHistorico() {
-  String t = F("{\"iv\":900,\"t\":[");
+  // "ha": segundos desde o último ponto, para o navegador calcular os horários
+  long falta = (long)(proxHist - millis());
+  if (falta < 0) falta = 0;
+  String t = F("{\"iv\":300,\"ha\":");
+  t += String(300 - falta / 1000);
+  t += F(",\"t\":[");
   String h = F("],\"h\":[");
   for (uint8_t k = 0; k < histCount; k++) {
     uint8_t i = (histHead + HIST_N - histCount + k) % HIST_N;

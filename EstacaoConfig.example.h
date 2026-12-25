@@ -46,7 +46,7 @@ static_assert(sizeof(PORTAL_SENHA) - 1 >= 8 && sizeof(PORTAL_SENHA) - 1 <= 63,
 // ==========================================================================================
 //  CONFIGURAÇÕES DO PROJETO
 // ==========================================================================================
-#define FIRMWARE_VERSAO    "1.0.0"
+#define FIRMWARE_VERSAO    "1.2.0"
 #define HOSTNAME           "EstacaoSensor-"   // + ID do chip (ex.: EstacaoSensor-a1b2c3)
 #define NOME_PADRAO        "Sensor"           // nome mostrado na página (muda em /config → Sensor)
 
